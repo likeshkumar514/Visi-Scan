@@ -20,10 +20,7 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "com.example.visi_scan"
-        // You can update the following values to match your application needs.
-        // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
@@ -31,10 +28,25 @@ android {
     }
 
     buildTypes {
-        release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
+        getByName("release") {
+            // ✅ Enable R8 / ProGuard
+            isMinifyEnabled = true
+            isShrinkResources = true
+
+            // ✅ Link to your ProGuard rules file
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+
+            // 🔐 (Temporary) Use debug signing until you set up release keys
             signingConfig = signingConfigs.getByName("debug")
+        }
+
+        getByName("debug") {
+            // Debug build keeps default settings
+            isMinifyEnabled = false
+            isShrinkResources = false
         }
     }
 }

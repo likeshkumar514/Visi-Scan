@@ -8,25 +8,21 @@ import 'dart:core';
 /// - Phone number
 /// - Address
 ///
-/// The goal is to infer structured information from unstructured OCR output.
+/// Updated: Improved name-detection heuristics (scoring + job-line previous-line logic).
 class TextParser {
-  /// Parses the raw OCR text and returns a map containing detected fields.
   static Map<String, String?> parseBusinessCard(String raw) {
-    // Split text into clean, non-empty lines.
     final lines = raw
         .split(RegExp(r'[\r\n]+'))
         .map((s) => s.trim())
         .where((s) => s.isNotEmpty)
         .toList();
 
-    // Declare field variables.
     String? email;
     String? phone;
     String? name;
     String? company;
     String? address;
 
-    // Common patterns to identify structured data
     final emailRegex = RegExp(
       r'[\w.+-]+@[\w-]+\.[\w.-]+',
       caseSensitive: false,
@@ -35,7 +31,6 @@ class TextParser {
       r'(\+?\d{0,3}[-.\s]?)?(\(?\d{2,5}\)?[-.\s]*)?\d{3,5}[-.\s]*\d{3,5}',
     );
 
-    // Company-related keywords to detect organization names.
     final companyKeywords = [
       'Inc',
       'LLC',
@@ -51,9 +46,11 @@ class TextParser {
       'Agency',
       'Enterprises',
       'Services',
+      'Pvt',
+      'GmbH',
+      'LLP',
     ];
 
-    // Address-related hints to detect likely address lines.
     final addressHints = [
       'road',
       'street',
@@ -66,9 +63,13 @@ class TextParser {
       'pincode',
       'pin',
       'no.',
+      'lane',
+      'bldg',
+      'block',
+      'apt',
+      'postal',
     ];
 
-    // Common job-related words to help separate name from job title.
     final jobWords = [
       'officer',
       'manager',
@@ -80,9 +81,21 @@ class TextParser {
       'coordinator',
       'representative',
       'consultant',
+      'lead',
+      'founder',
+      'ceo',
+      'cto',
+      'cfo',
+      'head',
+      'sales',
+      'marketing',
+      'architect',
+      'president',
+      'analyst',
+      'associate',
     ];
 
-    // 🔍 Extract Email and Phone Number
+    // Extract email & phone
     for (final l in lines) {
       if (email == null) {
         final m = emailRegex.firstMatch(l);
@@ -91,78 +104,13 @@ class TextParser {
       if (phone == null) {
         final m = phoneRegex.firstMatch(l);
         if (m != null) {
-          // Clean and normalize phone number
           final p = m.group(0)!.replaceAll(RegExp(r'[^+\d]'), '');
           if (p.length >= 7) phone = p;
         }
       }
     }
 
-    // 👤 Attempt to detect the name
-    for (int i = 0; i < lines.length; i++) {
-      final l = lines[i];
-      final lower = l.toLowerCase();
-
-      // Check if line is in all uppercase (often company name)
-      final isAllUpper =
-          l.replaceAll(RegExp(r'[^A-Z]'), '').length >=
-          (l.replaceAll(RegExp(r'[^A-Za-z]'), '').length * 0.8);
-
-      // Identify line type
-      final isCompanyLine = companyKeywords.any(
-        (k) => lower.contains(k.toLowerCase()),
-      );
-      final hasDigits = RegExp(r'\d').hasMatch(l);
-      final hasEmail = l.contains('@');
-      final hasAddressHint = addressHints.any((k) => lower.contains(k));
-      final isJobLine = jobWords.any((k) => lower.contains(k));
-
-      // Skip lines that clearly aren't names
-      if (isAllUpper ||
-          isCompanyLine ||
-          hasDigits ||
-          hasEmail ||
-          hasAddressHint) {
-        continue;
-      }
-
-      // If this line describes a job, assume previous line is the person's name
-      if (isJobLine && i > 0) {
-        final prev = lines[i - 1];
-        if (!RegExp(r'\d|@').hasMatch(prev) &&
-            !companyKeywords.any(
-              (k) => prev.toLowerCase().contains(k.toLowerCase()),
-            ) &&
-            !jobWords.any((k) => prev.toLowerCase().contains(k))) {
-          name = prev;
-          break;
-        }
-      }
-
-      // Lines starting with initials (e.g., "A. Kumar")
-      if (RegExp(r'^[A-Z]\.', caseSensitive: false).hasMatch(l)) {
-        name = l;
-        break;
-      }
-
-      // If the line looks like a person’s name (2–3 capitalized words)
-      final tokens = l.split(RegExp(r'\s+'));
-      final capitalizedWords = tokens
-          .where(
-            (t) =>
-                t.isNotEmpty &&
-                RegExp(r'^[A-Z]').hasMatch(t[0]) &&
-                !jobWords.any((j) => t.toLowerCase().contains(j)),
-          )
-          .length;
-
-      if (tokens.length <= 4 && capitalizedWords >= 2 && !isJobLine) {
-        name = l;
-        break;
-      }
-    }
-
-    // 🏢 Detect company name (bottom lines often contain it)
+    // Detect company name
     for (final l in lines.reversed) {
       if (company == null) {
         for (final k in companyKeywords) {
@@ -171,10 +119,12 @@ class TextParser {
             break;
           }
         }
+      } else {
+        break;
       }
     }
 
-    // 🏠 Detect address lines
+    // Detect address
     final addressCandidates = <String>[];
     for (final l in lines) {
       if (RegExp(r'\d+').hasMatch(l) ||
@@ -186,10 +136,91 @@ class TextParser {
       address = addressCandidates.join(', ');
     }
 
-    // Default fallback if no name detected
+    // --- Improved name detection ---
+    int bestScore = -9999;
+    String? bestCandidate;
+
+    bool looksLikeJobLine(String s) =>
+        jobWords.any((w) => s.toLowerCase().contains(w.toLowerCase()));
+    bool looksLikeCompanyLine(String s) =>
+        companyKeywords.any((w) => s.toLowerCase().contains(w.toLowerCase()));
+    bool isAllUpper(String s) {
+      final letters = s.replaceAll(RegExp(r'[^A-Za-z]'), '');
+      if (letters.isEmpty) return false;
+      final upper = letters.replaceAll(RegExp(r'[^A-Z]'), '');
+      return upper.length / letters.length >= 0.8;
+    }
+
+    for (int i = 0; i < lines.length; i++) {
+      final l = lines[i];
+      final lower = l.toLowerCase();
+      final hasEmail = l.contains('@');
+      final hasDigits = RegExp(r'\d').hasMatch(l);
+      final hasAddressHint = addressHints.any((k) => lower.contains(k));
+      final isCompanyLine = looksLikeCompanyLine(l);
+      final isJobLine = looksLikeJobLine(l);
+      final allUpper = isAllUpper(l);
+
+      final tokens = l
+          .split(RegExp(r'\s+'))
+          .where((t) => t.isNotEmpty)
+          .toList();
+      final tokenCount = tokens.length;
+      int capitalizedCount = tokens
+          .where((t) => RegExp(r'^[A-Z]').hasMatch(t))
+          .length;
+      final looksLikeInitials = RegExp(r'^[A-Za-z](\.)').hasMatch(tokens.first);
+      final hasHonorific = RegExp(
+        r'^(mr|ms|mrs|dr|prof)\.?$',
+        caseSensitive: false,
+      ).hasMatch(tokens.first.toLowerCase());
+
+      int score = 0;
+      score += capitalizedCount * 3;
+      if (tokenCount == 2) score += 4;
+      if (tokenCount == 3) score += 2;
+      if (looksLikeInitials) score += 2;
+      if (hasHonorific) score += 2;
+
+      if (hasEmail) score -= 50;
+      if (hasAddressHint) score -= 8;
+      if (hasDigits) score -= 8;
+      if (isCompanyLine) score -= 6;
+      if (isJobLine) score -= 6;
+      if (allUpper) score -= 2;
+      if (tokenCount > 6) score -= (tokenCount - 6);
+      if (i <= 2) score += 1;
+
+      // job title -> previous line is likely the name
+      if (isJobLine && i > 0) {
+        final prev = lines[i - 1];
+        final prevLower = prev.toLowerCase();
+        if (!prev.contains('@') &&
+            !RegExp(r'\d').hasMatch(prev) &&
+            !looksLikeCompanyLine(prev) &&
+            !addressHints.any((k) => prevLower.contains(k))) {
+          bestCandidate = prev;
+          bestScore = 999;
+          break;
+        }
+      }
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestCandidate = l;
+      }
+    }
+
+    if (bestCandidate != null &&
+        !bestCandidate.contains('@') &&
+        !RegExp(r'\d{4,}').hasMatch(bestCandidate) &&
+        !looksLikeCompanyLine(bestCandidate)) {
+      name = bestCandidate;
+    }
+
+    // Fallbacks
     name ??= lines.isNotEmpty ? lines.first : 'Unknown';
 
-    // Return structured map
     return {
       'name': name,
       'email': email,
